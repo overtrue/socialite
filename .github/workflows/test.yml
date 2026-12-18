@@ -1,32 +1,53 @@
 name: Test
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   phpunit:
-    name: PHP-${{ matrix.php_version }}-${{ matrix.perfer }}
+    name: PHP-${{ matrix.php_version }} / Guzzle ${{ matrix.guzzle }} / ${{ matrix.dependencies }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        php_version:
-          - 8.0
-          - 8.1
-          - 8.2
-          - 8.3
-          - 8.4
-          - 8.5
-        perfer:
-          - stable
-          - lowest
+        php_version: ['8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
+        guzzle: ['^7.19.1', '^8.8.1']
+        dependencies: [lowest, highest]
     steps:
       - uses: actions/checkout@v3
-      - run: composer validate --strict
-      - run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
-        id: composer-cache
-      - uses: actions/cache@v3
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
         with:
-          path: ${{ steps.composer-cache.outputs.dir }}
-          key: dependencies-caches-php-${{ hashFiles('**/composer.lock') }}
-          restore-keys: dependencies-caches-php-
-      - run: composer update --prefer-dist --no-interaction --no-suggest --prefer-${{ matrix.perfer }}
-      - run: ./vendor/bin/phpunit
+          php-version: ${{ matrix.php_version }}
+          extensions: curl, dom, json, mbstring, openssl, xml
+          tools: composer:v2
+          coverage: none
+      - run: php -v
+      - run: composer validate --strict
+      # PHPUnit 11 requires PHP 8.2+. Formatting is checked separately by Lint.
+      # These changes are local to the CI checkout, never to the published manifest.
+      - name: Select compatible test dependencies
+        env:
+          PHP_VERSION: ${{ matrix.php_version }}
+          GUZZLE_CONSTRAINT: ${{ matrix.guzzle }}
+        run: |
+          if [ "$PHP_VERSION" = '8.0' ] || [ "$PHP_VERSION" = '8.1' ]; then
+            composer remove --dev --no-update laravel/pint
+            composer require --dev --no-update "phpunit/phpunit:^9.6.39"
+          fi
+          composer require --no-update "guzzlehttp/guzzle:$GUZZLE_CONSTRAINT"
+      - name: Resolve dependencies
+        env:
+          DEPENDENCIES: ${{ matrix.dependencies }}
+        run: |
+          if [ "$DEPENDENCIES" = 'lowest' ]; then
+            composer update --prefer-lowest --prefer-stable --prefer-dist --no-interaction
+          else
+            composer update --prefer-stable --prefer-dist --no-interaction
+          fi
+      - run: composer check-platform-reqs
+      - run: composer show guzzlehttp/guzzle
+      - run: composer audit --no-dev
+      - run: composer audit
+      - run: composer test
